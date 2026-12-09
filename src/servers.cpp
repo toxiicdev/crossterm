@@ -159,6 +159,9 @@ QByteArray listing(const QString &path, const QString &urlPath)
         QDir(path).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot, QDir::Name | QDir::DirsFirst | QDir::IgnoreCase);
     for (const QFileInfo &entry : entries)
     {
+        // Dot names are not served (jailedPath): not listed either. Windows does not hide them by itself.
+        if (entry.fileName().startsWith('.'))
+            continue;
         const QByteArray slash = entry.isDir() ? "/" : "";
         html += "<li><a href=\"" + QUrl::toPercentEncoding(entry.fileName()) + slash + "\">" +
                 entry.fileName().toHtmlEscaped().toUtf8() + slash + "</a></li>\n";

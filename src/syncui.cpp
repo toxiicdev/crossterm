@@ -380,11 +380,20 @@ QJsonObject SyncController::collect(const SyncVault::Keys &k)
         for (const auto &v : sessions)
         {
             const auto profile = v.toObject();
-            QFile key(profile["identity"].toString());
-            if (profile["identity"].toString().isEmpty() || key.size() > 65536 || !key.open(QIODevice::ReadOnly))
+            // Not a network path: a session received from another device could name someone's server, which
+            // Windows would log in to at every run (sessionCommand refuses such keys for the same reason).
+            const auto identity = profile["identity"].toString();
+            QFile key(identity);
+            if (identity.isEmpty() || identity.startsWith("\\\\") || identity.startsWith("//") || key.size() > 65536 ||
+                !key.open(QIODevice::ReadOnly))
                 continue;
+            // A key received from another device is stored as "<id>-<name>" (apply): under its own name again, or
+            // the record would differ from the one it came from and travel back and forth forever.
+            auto name = QFileInfo(key).fileName();
+            if (const auto prefix = profile["id"].toString() + "-"; name.startsWith(prefix) && name.size() > prefix.size())
+                name = name.mid(prefix.size());
             files[profile["id"].toString()] = QJsonObject{
-                {"name", QFileInfo(key).fileName()},
+                {"name", name},
                 {"data", QString::fromLatin1(key.readAll().toBase64())},
                 {"modified", double(QFileInfo(key).lastModified().toMSecsSinceEpoch())}};
         }
@@ -401,11 +410,15 @@ void SyncController::apply(const QJsonObject &merged, const SyncVault::Keys &k)
         QSettings settings;
         auto stamps = QJsonDocument::fromJson(settings.value("sync/stamps").toByteArray()).object();
         const auto passwords = merged["passwords"].toObject();
+        // Only entries of sessions (credentialTarget) are written or removed: the names come from the sync file, and
+        // must not reach CrossTerm's own sync keys or the entries of other programs.
+        const auto ofSession = [app = QCoreApplication::applicationName()](const QString &target)
+        { return target.startsWith(app + ":") || target.startsWith(app + "/"); };
         for (auto it = passwords.begin(); it != passwords.end(); ++it)
         {
             const auto p = it.value().toObject();
             const auto value = p["secret"].toString();
-            if (value.isEmpty())
+            if (value.isEmpty() || !ofSession(it.key()))
                 continue;
             if (readSecret(it.key()).value_or(QString()) != value)
                 storeSecret(it.key(), p["user"].toString(), value);
@@ -422,7 +435,7 @@ void SyncController::apply(const QJsonObject &merged, const SyncVault::Keys &k)
             if (!it.key().startsWith("passwords/"))
                 continue;
             const auto target = it.key().mid(10);
-            if (passwords.contains(target))
+            if (passwords.contains(target) || !ofSession(target))
                 continue;
             if (readSecret(target))
                 removeSecret(target);
@@ -447,7 +460,12 @@ void SyncController::apply(const QJsonObject &merged, const SyncVault::Keys &k)
             // Compared with '/' on every system: the identity is stored with native separators ('\' on Windows),
             // and a key of this folder was then never updated there.
             const bool ours = QDir::fromNativeSeparators(current).startsWith(folder + '/');
-            if (key.isEmpty() || !(current.isEmpty() || !QFile::exists(current) || ours))
+            // A network path is left alone without looking whether it exists (see collect).
+            const bool network = current.startsWith("\\\\") || current.startsWith("//");
+            // The id becomes part of the file name and comes from the sync file: nothing that leaves the folder.
+            static const QRegularExpression unsafe("[^A-Za-z0-9._-]");
+            if (key.isEmpty() || network || profile["id"].toString().isEmpty() || profile["id"].toString().contains(unsafe) ||
+                !(current.isEmpty() || !QFile::exists(current) || ours))
                 continue;
             // A name written by this code ("<id>-id_ed25519") comes back from the other devices: the id is not added
             // again, or the name grew at every run with a new file each time.
@@ -470,6 +488,11 @@ void SyncController::apply(const QJsonObject &merged, const SyncVault::Keys &k)
                 if (!out.commit())
                     continue;
                 QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner); // ssh refuses keys others can read
+                // With the time of the record: collect reports the file's time, and a later one here would make
+                // this copy win over the original on every device, at every run.
+                if (QFile written(path); key["modified"].toDouble() > 0 && written.open(QIODevice::ReadWrite))
+                    written.setFileTime(QDateTime::fromMSecsSinceEpoch(qint64(key["modified"].toDouble())),
+                                        QFileDevice::FileModificationTime);
             }
             profile["identity"] = QDir::toNativeSeparators(path);
             sessions[i] = profile;
@@ -526,15 +549,19 @@ void SyncController::finished(const SyncEngine::Outcome &o)
         pending = false;
         return;
     }
-    if (o.status == SyncEngine::Outcome::Ok)
+    // Also when the merge was stored here and its upload failed: see SyncEngine (no new conflict copy next time).
+    if (o.status == SyncEngine::Outcome::Ok || (o.changedHere && !o.base.isEmpty()))
     {
-        storeKeys(o.keys);
         QSaveFile out(baseFile);
         if (out.open(QIODevice::WriteOnly))
         {
             out.write(QJsonDocument(o.base).toJson(QJsonDocument::Compact));
             out.commit();
         }
+    }
+    if (o.status == SyncEngine::Outcome::Ok)
+    {
+        storeKeys(o.keys);
         QSettings().setValue("sync/last", QDateTime::currentDateTime());
         auto text = ui("Synchronized at %1.").arg(QLocale().toString(QTime::currentTime(), QLocale::ShortFormat));
         if (!o.conflicts.isEmpty())
@@ -898,6 +925,9 @@ void SyncController::dialog(QWidget *parent)
             }
         }
         QFile::remove(baseFile); // a new partner: merge without a base (nothing is taken as deleted)
+        // Its password stamps are HMACs under the old data key: kept, every saved password would count as changed
+        // now and replace the partners' current ones, and old deletions would be sent again.
+        QSettings().remove("sync/stamps");
         QSettings().setValue("sync/enabled", true);
         return true;
     };

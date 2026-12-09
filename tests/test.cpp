@@ -201,6 +201,8 @@ int main(int argc, char **argv)
     CHECK(parseListing("drwxr-xr-x    2 root     root         4096 Jan  3  2025 docs", entry) && entry.dir)
     CHECK(parseListing("lrwxrwxrwx    1 root     root            7 Jan  3  2025 bin -> usr/bin", entry) && entry.name == "bin")
     CHECK(!parseListing("drwxr-xr-x    2 root     root         4096 Jan  3  2025 ..", entry))
+    CHECK(parseListing("-rw-r--r--    1 john     domain users     4096 Nov 13 18:47 notes.txt", entry) &&
+          entry.name == "notes.txt" && entry.size == 4096)
     // Windows OpenSSH sftp against an OpenSSH server (Ubuntu 24.04): '*' permission bits and '?' link count.
     CHECK(parseListing("drwx******    ? root     root         4096 Nov 13 18:47 docs", entry) && entry.dir &&
           entry.name == "docs" && entry.owner == "root")

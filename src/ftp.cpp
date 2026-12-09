@@ -829,7 +829,10 @@ void FtpClient::transfer(const QString &command, std::shared_ptr<QIODevice> sour
         auto *sock = st->sock;
         if (!source || !sock || !st->started || !st->ready || st->closing || sock->state() != QAbstractSocket::ConnectedState)
             return;
-        while (sock->bytesToWrite() < 256 * 1024 && !source->atEnd())
+        // With TLS bytesToWrite() counts only what is not encrypted yet: what waits to reach the network is the
+        // encrypted backlog. Without it the whole file was read into memory at once and, once it was all "written",
+        // nothing kept the watchdog from timing the transfer out.
+        while (sock->bytesToWrite() + sock->encryptedBytesToWrite() < 256 * 1024 && !source->atEnd())
         {
             const auto chunk = source->read(64 * 1024);
             if (chunk.isEmpty())
@@ -862,11 +865,17 @@ void FtpClient::transfer(const QString &command, std::shared_ptr<QIODevice> sour
                              report(n);
                              pump();
                          });
+        QObject::connect(sock, &QSslSocket::encryptedBytesWritten, ctx,
+                         [=]
+                         {
+                             watchdog->start(timeout); // data is reaching the server
+                             pump();
+                         });
         QObject::connect(sock, &QSslSocket::disconnected, ctx,
                          [=]
                          {
                              drain();
-                             st->cut = source && (!st->closing || sock->bytesToWrite() > 0);
+                             st->cut = source && (!st->closing || sock->bytesToWrite() + sock->encryptedBytesToWrite() > 0);
                              st->closed = true;
                              settle();
                          });
@@ -958,7 +967,7 @@ void FtpClient::listing(const QString &path, std::function<void(const QList<Remo
              [buffer](const QByteArray &bytes)
              {
                  buffer->append(bytes);
-                 return true;
+                 return buffer->size() <= (64 << 20); // a server that never ends its listing fails it
              },
              {}, -1,
              [=]
@@ -1578,14 +1587,20 @@ FtpPanel::FtpPanel(const QJsonObject &profile, std::function<QString()> password
                     if (!scratch->isValid() || !QDir().mkpath(folder))
                         return status->setText(ui("Cannot create the local folder %1.").arg(QDir::toNativeSeparators(folder)));
                     const auto local = QDir(folder).filePath(name);
-                    ftp->download(join(name), local, {},
-                                  [this, local](bool ok, const QString &error)
-                                  {
-                                      if (!ok)
-                                          status->setText(error);
-                                      else
-                                          openForUser(QUrl::fromLocalFile(local));
-                                  });
+                    // Through ensure, like every other action: after the server's idle timeout it logs in again.
+                    ensure(
+                        [this, local, remote = join(name)]
+                        {
+                            ftp->download(remote, local, {},
+                                          [this, local](bool ok, const QString &error)
+                                          {
+                                              if (!ok)
+                                                  status->setText(error);
+                                              else
+                                                  openForUser(QUrl::fromLocalFile(local));
+                                          });
+                        },
+                        [this](const QString &error) { status->setText(error); });
                 };
                 if (entry && entry->dir)
                     return browse(join(name));
@@ -2575,7 +2590,10 @@ void FtpSession::sendFrom(std::shared_ptr<QIODevice> source)
             auto pump = [=]
             {
                 idle->start(); // data moving: the session is not idle
-                while (!*eof && socket->state() == QAbstractSocket::ConnectedState && socket->bytesToWrite() < (1 << 20))
+                // The encrypted backlog too (see the client's pump): a client that reads slowly, or not at all, must
+                // not make the server hold the whole file in memory.
+                while (!*eof && socket->state() == QAbstractSocket::ConnectedState &&
+                       socket->bytesToWrite() + socket->encryptedBytesToWrite() < (1 << 20))
                 {
                     const auto chunk = source->read(256 * 1024);
                     if (chunk.isEmpty())
@@ -2589,6 +2607,7 @@ void FtpSession::sendFrom(std::shared_ptr<QIODevice> source)
                 }
             };
             connect(socket, &QTcpSocket::bytesWritten, this, pump);
+            connect(socket, &QSslSocket::encryptedBytesWritten, this, pump);
             connect(socket, &QTcpSocket::errorOccurred, this,
                     [=]
                     {

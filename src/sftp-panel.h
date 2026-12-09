@@ -362,8 +362,9 @@ static QString sftpOctalMode(const QString &access)
 // File types that the system runs instead of showing: a file named by the server is never handed to them.
 static bool sftpRunnable(QString name)
 {
-    static const QStringList everywhere{"lnk", "url",     "hta",     "scr", "msi", "reg", "jar",
-                                        "ps1", "command", "desktop", "app", "pkg", "dmg", "sh"};
+    static const QStringList everywhere{"lnk", "url",     "hta",     "scr", "msi", "reg", "jar", "ps1", "command",
+                                        "desktop", "app", "pkg", "dmg", "sh", "pif", "cpl", "scf", "chm",
+                                        "application", "appref-ms"};
 #ifdef Q_OS_WIN
     while (name.endsWith('.') || name.endsWith(' ')) // Windows ignores them: "x.exe." is x.exe
         name.chop(1);
@@ -1743,7 +1744,7 @@ private:
                     // Without sftp's echo (output held until exit, a killed process) it starts over instead: slower, but
                     // never the old file's start joined to the new file's end.
                     if (t->upload && !t->folder && !t->sent)
-                        t->sent = lines.indexOf(QRegularExpression("^sftp> (re)?put ")) >= 0 && !error.contains("open");
+                        t->sent = lines.indexOf(QRegularExpression("^sftp> (re)?put .*")) >= 0 && !error.contains("open");
 #endif
                     if (t->cancelled)
                         t->state = "cancelled";
@@ -1937,7 +1938,7 @@ public:
             // Only those two: a file name with a line break can fake this line inside the listing.
             if (folders.size() < 2 && line.startsWith("Remote working directory: "))
             {
-                folders << line.mid(26).trimmed();
+                folders << line.mid(26); // as it is: a folder whose name ends with a space is not its neighbour without
                 continue;
             }
             RemoteEntry entry;
@@ -2029,6 +2030,12 @@ public:
     bool launchEditor = true;                             // false in tests: no external editor
     void setFollow(bool on) { follow->setChecked(on); }
     QCheckBox *followBox() const { return follow; }
+    // Two-panel window (sftp-two.h): its button here and what it asks the main window for; there, where "Download"
+    // puts the files instead of asking for a folder, and the transfer queue, shown across both panels.
+    QAction *twoPanels = nullptr;
+    std::function<void()> onTwoPanels;
+    std::function<QString()> downloadFolder;
+    QWidget *queue() const { return queueBox; }
     // Downloads to a temporary folder and opens it (with the "Open with" chooser when chooseApp);
     // every save of the local copy is uploaded back to the server. directory: the folder of the file when the
     // user chose it (the listed one by default).
@@ -2511,9 +2518,12 @@ public:
             QDir(QStandardPaths::writableLocation(QStandardPaths::DownloadLocation)).filePath(name), "Zip (*.zip)");
         if (local.isEmpty())
             return;
-        const auto remote = "/tmp/" + name;
+        // On the server under a name nobody can guess and for this user only (umask): /tmp is everybody's, and the
+        // archive may hold private files while it is downloaded.
+        const auto remoteName = "crossterm-" + QUuid::createUuid().toString(QUuid::WithoutBraces) + ".zip";
+        const auto remote = "/tmp/" + remoteName;
         // "./": a name starting with '-' is not read as an option of zip. -y keeps links as links.
-        QString script = "cd " + dir + " && zip -r -q -y " + posixQuote(remote);
+        QString script = "umask 077; cd " + dir + " && zip -r -q -y " + posixQuote(remote);
         for (const auto &item : names)
         {
             if (const auto quoted = posixQuote("./" + item); !quoted.isEmpty())
@@ -2524,7 +2534,7 @@ public:
         status->setText(L("Compressing…"));
         const bool started = runShell(
             script, true,
-            [this, name, local](int code, const QString &out, const QString &error)
+            [this, name = remoteName, local](int code, const QString &out, const QString &error)
             {
                 if (code != 0 && code != 18)
                 {
@@ -2821,6 +2831,12 @@ public:
                 }
             },
             QKeySequence(Qt::Key_F2));
+        twoPanels = action("split", N("Two-panel file transfer"),
+                           [this]
+                           {
+                               if (onTwoPanels)
+                                   onTwoPanels();
+                           });
 
         // Cut, copy and paste of remote files (Cmd/Ctrl+X, C, V in the list).
         for (const auto &[key, slot] : std::initializer_list<std::pair<QKeySequence::StandardKey, std::function<void()>>>{
@@ -3196,6 +3212,17 @@ public:
                     scanner->write(scanner->property("batch").toByteArray());
                     scanner->closeWriteChannel();
                 });
+        // sftp that does not start never finishes: the folders still to walk would keep the panel busy for good.
+        connect(scanner, &QProcess::errorOccurred, this,
+                [this](QProcess::ProcessError error)
+                {
+                    if (error != QProcess::FailedToStart)
+                        return;
+                    scanQueue.clear();
+                    foundFiles.clear();
+                    foundDirs.clear();
+                    status->setText(L("SFTP operation failed."));
+                });
         connect(scanner, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
                 [this](int code, QProcess::ExitStatus exit)
                 {
@@ -3307,8 +3334,8 @@ public:
                     }
                     showListing(output, error);
                 });
-        // First automatic listing when the SSH session opens.
-        QTimer::singleShot(1500, this, [this] { run(startFolder(), {}, false); });
+        // First automatic listing when the SSH session opens (unless one was asked for meanwhile: the two-panel window).
+        QTimer::singleShot(1500, this, [this] { retryAutomatic(); });
     }
 
     ~SftpPanel() override
@@ -3348,8 +3375,10 @@ public:
         if (names.isEmpty() || listed.isEmpty())
             return;
         const auto picked = pick(names); // before the dialog: a listing may finish while it is open
-        const auto folder = QFileDialog::getExistingDirectory(this, L("Download to folder"),
-                                                              QStandardPaths::writableLocation(QStandardPaths::DownloadLocation));
+        const auto folder = downloadFolder ? downloadFolder()
+                                           : QFileDialog::getExistingDirectory(
+                                                 this, L("Download to folder"),
+                                                 QStandardPaths::writableLocation(QStandardPaths::DownloadLocation));
         if (!folder.isEmpty())
             download(picked, folder, true);
     }
@@ -3418,6 +3447,12 @@ public:
     }
 
     void upload(const QStringList &locals) { upload(locals, listed, nullptr); }
+    // Into the listed folder, asking before files of it are replaced.
+    void uploadAsking(const QStringList &locals)
+    {
+        const auto present = listedNames();
+        upload(locals, listed, &present);
+    }
     // directory, present: the remote folder and its names when the user chose the files; with present the user is
     // asked before files of the folder are replaced.
     void upload(const QStringList &locals, const QString &directory, const QStringList *present)

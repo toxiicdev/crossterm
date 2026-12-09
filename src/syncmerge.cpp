@@ -1,5 +1,6 @@
 #include "syncmerge.h"
 #include <QDateTime>
+#include <QJsonDocument>
 #include <QMap>
 #include <QSet>
 #include <QUuid>
@@ -158,7 +159,13 @@ Result merge(const QJsonObject &local, const QJsonObject &remote, const QJsonObj
         const auto lastSync = qint64(base[key].toDouble());
         const bool bothEdited = content(a) != content(b) && lastSync > 0 && modified(a) > lastSync &&
                                 modified(b) > lastSync && Lists.contains(key.section('/', 0, 0));
-        QJsonObject winner = modified(b) > modified(a) ? b : a;
+        // The later change wins. At the same time (passwords first seen when sync was turned on all carry the same
+        // one) the same record wins on every device: each keeping its own, they would upload it at every run.
+        const bool remoteWins =
+            modified(b) != modified(a) ? modified(b) > modified(a)
+                                       : QJsonDocument(content(b)).toJson(QJsonDocument::Compact) >
+                                             QJsonDocument(content(a)).toJson(QJsonDocument::Compact);
+        QJsonObject winner = remoteWins ? b : a;
         if (a.contains("identity"))
             winner["identity"] = a["identity"]; // the key path of this device
         else
@@ -168,7 +175,7 @@ Result merge(const QJsonObject &local, const QJsonObject &remote, const QJsonObj
         if (bothEdited)
         {
             // The older edit survives as a copy, so nobody's change is lost.
-            QJsonObject copy = modified(b) > modified(a) ? a : b;
+            QJsonObject copy = remoteWins ? a : b;
             const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
             copy["conflictOf"] = key.section('/', 1);
             copy["id"] = id;

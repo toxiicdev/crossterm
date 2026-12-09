@@ -139,6 +139,9 @@ void Engine::attempt(int left)
             o.changedHere = !SyncMerge::sameData(merged.payload, local);
             if (o.changedHere) // only the chosen kinds: the merge result has (empty) lists for all of them
                 device.apply(part(merged.payload, kinds, true));
+            // What this device now holds is merged: a retry after a write conflict, or the next run after a failed
+            // write, must not take the same two edits for a new conflict and keep one more copy each time.
+            base = merged.base;
             const bool upload = read.status == SyncStorage::Result::NotFound ||
                                 !SyncMerge::sameData(merged.payload, remote) ||
                                 merged.payload["deleted"] != remote["deleted"];
@@ -164,7 +167,12 @@ void Engine::attempt(int left)
                                if (written.status == SyncStorage::Result::Conflict)
                                    return attempt(left - 1); // another device wrote meanwhile: read and merge again
                                if (written.status != SyncStorage::Result::Ok)
-                                   return finish(failure(written));
+                               {
+                                   auto failed = failure(written);
+                                   failed.base = o.base;
+                                   failed.changedHere = o.changedHere;
+                                   return finish(failed);
+                               }
                                o.uploaded = true;
                                finish(o);
                            });

@@ -54,6 +54,7 @@ Get the latest version from [**Releases**](../../releases/latest):
 - 🗜️ **Archives**: compress, *Extract here* and *Extract and delete* for zip, tar, rar and 7z, with a progress bar.
 - 📁 New folder and rename in place in the list; file icons from the system.
 - **Follow terminal folder**.
+- 🪟 **Two-panel window**, as in FileZilla: this computer on the left, the server on the right, one transfer queue. Opened from the SFTP browser's toolbar, a tab's menu or a session's menu.
 
 ### 🔄 Sync between devices
 Sessions, folders, favorites, tunnels, macros and, if chosen, saved passwords and SSH private keys, **end-to-end encrypted on the device** (XChaCha20-Poly1305, key from a sync password with Argon2id, recovery key).

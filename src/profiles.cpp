@@ -758,7 +758,13 @@ bool parseListing(const QString &line, RemoteEntry &entry)
     // ('*' for group/other bits it does not show, '?' for the unknown link count).
     static const QRegularExpression pattern(
         "^([-dlbcps][-rwxsStT*]{9})\\S*(?:\\s+[\\d?]+)?\\s+(\\S+)\\s+(\\S+)\\s+(\\d+)\\s+(\\S+\\s+\\d+\\s+[\\d:]+)\\s(.+)$");
-    const auto m = pattern.match(line);
+    // Only for a line the first does not read: a group of several words ("domain users" on servers joined to a
+    // Windows domain), whose files were missing from the list.
+    static const QRegularExpression spaced(
+        "^([-dlbcps][-rwxsStT*]{9})\\S*(?:\\s+[\\d?]+)?\\s+(\\S+)\\s+(\\S+(?: \\S+)+?)\\s+(\\d+)\\s+(\\S+\\s+\\d+\\s+[\\d:]+)\\s(.+)$");
+    auto m = pattern.match(line);
+    if (!m.hasMatch())
+        m = spaced.match(line);
     if (!m.hasMatch())
         return false;
     entry.access = m.captured(1);

@@ -2,6 +2,7 @@
 #include "pasteguard.h"
 #include "terminal.h"
 #include "sftp-panel.h"
+#include "sftp-two.h"
 #include "icons.h"
 #include "i18n.h"
 #include "askpass.h"
@@ -729,6 +730,7 @@ private:
                 if (p->terminal)
                     p->terminal->paste(text);
             };
+            p->sftp->onTwoPanels = [this, p] { openTwoPanels(p->profile, p->name, p->sftp->currentPath()); };
             sftpStack->addWidget(p->sftp);
             // Last Remote monitoring (on by default) and Follow terminal folder state of this session.
             const auto key = sessionKey(profile);
@@ -793,6 +795,36 @@ private:
                                        p->terminal->setFocus();
                                });
         };
+    }
+
+    // The open two-panel SFTP windows (no Q_OBJECT: findChildren would take every child widget for one).
+    QList<SftpTwoPanels *> twoPanelWindows() const
+    {
+        QList<SftpTwoPanels *> windows;
+        for (auto *child : children())
+            if (auto *window = dynamic_cast<SftpTwoPanels *>(child))
+                windows << window;
+        return windows;
+    }
+
+    // SFTP in a window of its own, as in FileZilla: this computer on the left, the server on the right, starting in
+    // the given remote folder. One window per session: asked for again, it comes to the front.
+    void openTwoPanels(const QJsonObject &profile, const QString &name, const QString &folder = {})
+    {
+        const auto key = sessionKey(profile);
+        for (auto *open : twoPanelWindows())
+        {
+            if (open->property("session").toString() != key)
+                continue;
+            open->showNormal();
+            open->raise();
+            open->activateWindow();
+            return;
+        }
+        auto *window = new SftpTwoPanels(profile, platform(), folder, this);
+        window->setProperty("session", key);
+        window->setWindowTitle(name + " (SFTP) - CrossTerm");
+        window->show();
     }
 
     static bool unfinishedWork(const Page *p)
@@ -869,6 +901,7 @@ private:
                 p->sftp->onConnected = nullptr;
                 p->sftp->onMonitoring = nullptr;
                 p->sftp->pasteToTerminal = nullptr;
+                p->sftp->onTwoPanels = nullptr;
                 p->sftp->deleteLater();
             }
             delete p->monitor;
@@ -1729,8 +1762,13 @@ private:
                     auto check = profile;
                     if (protocol == "mosh")
                         check["protocol"] = "ssh";
-                    auto command = protocol == "serial" ? Command{} : sessionCommand(check, platform(), false);
+                    // Rsh and rlogin have no command line either (openDevice connects by itself): checked as it does,
+                    // or sessionCommand's "not supported yet" kept them from ever being saved here.
+                    const bool device = protocol == "rsh" || protocol == "rlogin";
+                    auto command = protocol == "serial" || device ? Command{} : sessionCommand(check, platform(), false);
                     if (protocol == "serial" && host->text().trimmed().isEmpty())
+                        command.error = "Indirizzo o porta da verificare.";
+                    if (device && !validHost(host->text().trimmed()))
                         command.error = "Indirizzo o porta da verificare.";
                     // Mosh ports as moshConnect takes them ("60001" or "60001:60999"): otherwise every connect fails
                     // with a message about mosh not being installed.
@@ -1988,9 +2026,12 @@ public:
     VncView *openVnc(const QJsonObject &profile)
     {
         const auto target = credentialTarget(profile, QCoreApplication::applicationName());
-        auto password = [this, target, profile]() -> QString
+        // After the server refused the saved password it is asked instead: Reconnect sent the same one for ever, and
+        // the settings have no password field for VNC to change it.
+        const auto rejected = std::make_shared<bool>(false);
+        auto password = [this, target, profile, rejected]() -> QString
         {
-            if (const auto saved = savedPassword(profile))
+            if (const auto saved = *rejected ? std::nullopt : savedPassword(profile))
                 return *saved;
             if (const auto cached = SessionSecrets::instance().get(target))
                 return *cached;
@@ -2005,7 +2046,11 @@ public:
         auto *p = new Page;
         p->profile = profile;
         auto *view = new VncView(profile["host"].toString(), quint16(profile["port"].toInt(5900)), password, area);
-        view->onDisconnected = [target](const QString &) { SessionSecrets::instance().forget(target); };
+        view->onDisconnected = [target, rejected, view](const QString &)
+        {
+            SessionSecrets::instance().forget(target);
+            *rejected = view->passwordRefused;
+        };
         p->widget = view;
         addPage(p, QString("%1. %2").arg(++counter).arg(profile["name"].toString()), sessionIcon(profile, "vnc"));
         view->setFocus();
@@ -2648,6 +2693,8 @@ private:
             return;
         QMenu menu;
         menu.addAction(L("Rename tab"), [&] { renameTab(index); });
+        if (p->sftp)
+            menu.addAction(icon("split", 16), L("Two-panel file transfer"), p->sftp->twoPanels, &QAction::trigger);
         if (auto *rdp = dynamic_cast<RdpView *>(p->widget))
         {
             menu.addAction(L("Fullscreen"), [rdp] { rdp->setFullScreen(true); });
@@ -2742,7 +2789,11 @@ private:
         {
             menu.addAction(icon("session", 16), L("Execute"), [&] { open(i); });
             if (profiles[i].toObject()["protocol"].toString() == "ssh")
+            {
                 menu.addAction(icon("sftp", 16), L("Open SFTP session"), [&] { openSftp(i); });
+                menu.addAction(icon("split", 16), L("Two-panel file transfer"),
+                               [&] { openTwoPanels(profiles[i].toObject(), profiles[i].toObject()["name"].toString()); });
+            }
             menu.addAction(L("Edit session"), [&] { edit(i); });
             menu.addAction(L("Duplicate session"), [&] { duplicate(i); });
             menu.addAction(L("Copy settings"), [&] { copiedSettings = sessionSettings(profiles[i].toObject()); });
@@ -3796,6 +3847,8 @@ private:
             if (auto *ftp = dynamic_cast<FtpPanel *>(page(i)->widget))
                 ftp->retranslate();
         }
+        for (auto *window : twoPanelWindows())
+            window->retranslate();
         refresh();
         layoutPages();
         // Labels change width: the toolbar must recompute the button sizes.
@@ -3859,6 +3912,10 @@ private:
         {
             QFile::remove(backup);
             undoImport->setEnabled(false);
+            // A running tunnel that is no longer in the list could not be stopped from it any more.
+            for (const auto &id : running.keys())
+                if (tunnelIndex(id) < 0)
+                    stopTunnel(id);
         }
         else
         {
@@ -4175,6 +4232,15 @@ protected:
         {
             event->ignore();
             return;
+        }
+        // The two-panel SFTP windows ask about their own transfers: one that stays open keeps CrossTerm open.
+        for (auto *window : twoPanelWindows())
+        {
+            if (!window->close())
+            {
+                event->ignore();
+                return;
+            }
         }
         // Same for quitting during a drag download: closed again once the drag has unwound.
         for (int i = 0; i < bar->count(); ++i)
@@ -6798,6 +6864,24 @@ public:
                 profiles = doc["sessions"].toArray();
                 tunnels = doc["tunnels"].toArray();
                 macros = doc["macros"].toArray();
+                // A file written or pasted together by hand may hold records without an id, or one id twice: saving
+                // goes by id (SyncMerge::stamp) and would drop them without a word at the first change.
+                for (auto *list : {&profiles, &tunnels, &macros})
+                {
+                    QSet<QString> ids;
+                    for (int i = 0; i < list->size(); ++i)
+                    {
+                        auto record = list->at(i).toObject();
+                        if (const auto id = record["id"].toString(); !id.isEmpty() && !ids.contains(id))
+                        {
+                            ids << id;
+                            continue;
+                        }
+                        record["id"] = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                        ids << record["id"].toString();
+                        list->replace(i, record);
+                    }
+                }
                 savedData = QJsonObject{
                     {"sessions", profiles}, {"tunnels", tunnels}, {"macros", macros}, {"deleted", doc["deleted"]}};
             }
@@ -6973,6 +7057,8 @@ int main(int argc, char **argv)
         window.setAttribute(Qt::WA_ShowWithoutActivating);
         window.move(-20000, -20000);
     }
+    if (e2e > 0 && e2e + 1 >= app.arguments().size())
+        return 2; // "--e2e" without its folder: not an invisible window that runs forever and holds the test lock
     window.show();
 #ifdef Q_OS_MACOS
     // Saved passwords unlocked once, as soon as the window is up (one Keychain / Touch ID prompt per launch).

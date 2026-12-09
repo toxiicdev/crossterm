@@ -20,10 +20,14 @@ struct PasteRisk
     QString detail; // the word (Homograph), the count (Invisible), the matched command otherwise
 };
 
-// Characters a reader cannot see or tell from an ordinary space, and the bidirectional controls that reorder text.
+// Characters a reader cannot see or tell from an ordinary space, the bidirectional controls that reorder text, and
+// the control characters other than tab and the line ends: a shell acts on them (Ctrl+O runs the line in readline,
+// Ctrl+U erases it, ESC starts a key sequence) while the text shown looks like one harmless line.
 inline bool pasteInvisible(QChar c)
 {
     const auto u = c.unicode();
+    if ((u < 0x20 && u != '\t' && u != '\n' && u != '\r') || u == 0x7F || u == 0x061C)
+        return true;
     return u == 0x00A0 || u == 0x00AD || u == 0x115F || u == 0x1160 || u == 0x180E || (u >= 0x2000 && u <= 0x200F) ||
            (u >= 0x2028 && u <= 0x202F) || (u >= 0x205F && u <= 0x206F) || u == 0x3000 || u == 0x3164 || u == 0xFEFF ||
            u == 0xFFA0;

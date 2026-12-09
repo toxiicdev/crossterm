@@ -299,6 +299,7 @@ struct Terminal::State
     bool alternate = false, popping = true, joinTop = false;
     int mouse = VTERM_PROP_MOUSE_NONE; // mouse tracking asked by the program
     int mouseWheel = 0;                // wheel delta for the program, sent per notch
+    int mouseHeld = 0;                 // buttons (bit 1 << button) whose press the program got and whose release it is owed
     int pushed = 0;           // lines pushed to the scrollback during the last vterm_set_size
     std::vector<bool> popped; // continuation flags of lines popped back onto the screen during the last vterm_set_size
     int logged = 0;           // lines at the top of the screen already written to the log (popped from the scrollback)
@@ -1032,6 +1033,8 @@ Terminal::Terminal(const Command &command, QWidget *parent) : QWidget(parent), s
     {
         const auto message = QCoreApplication::translate("CrossTerm", "Cannot start: %1").arg(command.program).toUtf8();
         vterm_input_write(s.vt, message.constData(), size_t(message.size()));
+        // Ended, as it is: the tab shows it failed, and Enter closes it or R tries again instead of doing nothing.
+        s.ended = true;
         return;
     }
     auto *timer = new QTimer(this);
@@ -1250,7 +1253,7 @@ void Terminal::replayHeldKeys()
     for (auto &held : keys)
     {
         if (held.paste)
-            paste(held.text);
+            userPaste(held.text); // for a password prompt as it is; for the shell with the checks of any paste
         else
         {
             QKeyEvent event(QEvent::KeyPress, held.key, held.modifiers, held.text);
@@ -1614,9 +1617,20 @@ QString Terminal::selectedText() const
 bool Terminal::mouseReport(const QPointF &position, Qt::KeyboardModifiers modifiers, int button, bool pressed)
 {
     auto &s = *state;
-    if (s.mouse == VTERM_PROP_MOUSE_NONE || (modifiers & Qt::ShiftModifier) || s.ended || s.promptDone)
+    // The release of a press the program got always goes to libvterm, also with Shift down by now or the mouse
+    // given back (libvterm then tells nobody): it would keep the button for held, and the next program that asks
+    // for the mouse would take every move for a drag.
+    const int bit = button >= 1 && button <= 3 ? 1 << button : 0;
+    const bool owed = bit && !pressed && (s.mouseHeld & bit);
+    if ((s.mouse == VTERM_PROP_MOUSE_NONE || (modifiers & Qt::ShiftModifier) || s.ended || s.promptDone) && !owed)
         return false;
-    s.offset = 0; // the program's screen, not the scrollback
+    s.mouseHeld = pressed ? s.mouseHeld | bit : s.mouseHeld & ~bit;
+    // A click goes to the program's screen, not the scrollback; a mere move leaves the view where the user scrolled.
+    if (button && s.offset)
+    {
+        s.offset = 0;
+        update();
+    }
     const QFontMetrics fm(font());
     const int col = std::clamp(int(position.x() - 4) / std::max(1, fm.horizontalAdvance('M')), 0, s.cols - 1);
     const int row = std::clamp(int(position.y() - 4) / std::max(1, fm.height()), 0, s.rows - 1);
@@ -1829,8 +1843,7 @@ void Terminal::wheelEvent(QWheelEvent *event)
     {
         state->mouseWheel += event->angleDelta().y();
         for (; std::abs(state->mouseWheel) >= 120; state->mouseWheel -= state->mouseWheel > 0 ? 120 : -120)
-            if (mouseReport(event->position(), event->modifiers(), state->mouseWheel > 0 ? 4 : 5, true))
-                mouseReport(event->position(), event->modifiers(), state->mouseWheel > 0 ? 4 : 5, false);
+            mouseReport(event->position(), event->modifiers(), state->mouseWheel > 0 ? 4 : 5, true); // no release, as xterm
         event->accept();
         return;
     }

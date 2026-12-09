@@ -63,6 +63,7 @@ public:
 
     std::function<void(const QString &reason)> onDisconnected;
     std::function<QString()> onPasswordNeeded; // initialized by the constructor; empty string = cancel
+    bool passwordRefused = false;              // the server refused the password of the last login
 
     void setScaled(bool on);
     bool isScaled() const { return scaled; }

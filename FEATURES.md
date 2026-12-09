@@ -63,6 +63,7 @@ Tests: CTest (`profiles` plus one executable per area in `tests\`), `--smoke-tes
 | Queue with progress, cancel, resume | Done | e2e with 64 MB |
 | Drag and drop from the desktop and to Explorer | Done | Upload: e2e. To Explorer: download on drop, tested with `test_sftpdrag`; a real drop in Explorer cannot be automated |
 | Remote editing with upload on save, Follow terminal folder | Done | e2e |
+| Two-panel window as in FileZilla: this computer on the left, the server on the right, one queue; upload, download and drag between the two | Partial | `test_sftptwo` (local list, Upload and Download between the panels, queue, closing); dragging between the panels and transfers against a server not covered by a test |
 | Column widths of the SFTP and FTP lists kept across restarts | Partial | Not covered by a test |
 | Remote monitoring (CPU, RAM, network, uptime, user, disk) | Done | Bar under the terminal; e2e against the real Linux server |
 

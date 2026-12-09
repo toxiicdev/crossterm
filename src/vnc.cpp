@@ -724,7 +724,8 @@ bool VncView::step()
     case Result:
         if (!has(4))
             return false;
-        if (u32(at()) != 0)
+        passwordRefused = u32(at()) != 0;
+        if (passwordRefused)
         {
             if (minor == 8)
                 return failWithReason(4, "Authentication failed");
