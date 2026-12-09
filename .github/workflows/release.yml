@@ -1,8 +1,8 @@
-# Release builds: pushing a tag v* builds the Windows installer, the Linux AppImage and the macOS .dmg and attaches
-# them to a draft GitHub release for that tag; then the draft is published.
+# Release builds: pushing a tag v* builds the Windows installer, the Linux AppImage and the macOS .dmg and publishes
+# a GitHub release for that tag with them attached.
 # The macOS build here is signed ad hoc (no Apple certificate on the runner): other Macs open it with right click >
 # Open the first time. A Developer ID signed and notarized .dmg is still built on a Mac (scripts/build-macos.sh) and
-# replaces this one in the draft.
+# replaces this one in the release.
 # Run by hand (Actions > Release > Run workflow) to get the files as workflow artifacts without a release.
 name: Release
 
@@ -113,7 +113,7 @@ jobs:
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
-          draft: true
+          draft: false
           generate_release_notes: true
           files: |
             CrossTerm-*-Windows-Setup.exe
