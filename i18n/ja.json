@@ -357,6 +357,7 @@
  "Open %1 selected session(s)": "選択した %1 個のセッションを開く",
  "Open SFTP session": "SFTP セッションを開く",
  "Open an SSH session to browse remote files here.": "ここでリモート ファイルを参照するには SSH セッションを開いてください。",
+ "Open in window": "ウィンドウで開く",
  "Open new tab": "新しいタブを開く",
  "Open ports:": "開いているポート:",
  "Open session": "セッションを開く",

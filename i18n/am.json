@@ -357,6 +357,7 @@
   "Open %1 selected session(s)": "የተመረጡ %1 ክፍለ-ጊዜዎችን ክፈት",
   "Open SFTP session": "የSFTP ክፍለ-ጊዜ ክፈት",
   "Open an SSH session to browse remote files here.": "የርቀት ፋይሎችን እዚህ ለማሰስ የSSH ክፍለ-ጊዜ ይክፈቱ።",
+  "Open in window": "በመስኮት ክፈት",
   "Open new tab": "አዲስ ትር ክፈት",
   "Open ports:": "ክፍት ወደቦች፦",
   "Open session": "ክፍለ-ጊዜ ክፈት",

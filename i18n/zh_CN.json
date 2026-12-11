@@ -357,6 +357,7 @@
  "Open %1 selected session(s)": "打开 %1 个选定的会话",
  "Open SFTP session": "打开 SFTP 会话",
  "Open an SSH session to browse remote files here.": "打开 SSH 会话以在此浏览远程文件。",
+ "Open in window": "在窗口中打开",
  "Open new tab": "打开新标签页",
  "Open ports:": "开放端口：",
  "Open session": "打开会话",

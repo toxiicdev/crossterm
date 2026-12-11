@@ -357,6 +357,7 @@
  "Open %1 selected session(s)": "선택한 세션 %1개 열기",
  "Open SFTP session": "SFTP 세션 열기",
  "Open an SSH session to browse remote files here.": "여기에서 원격 파일을 찾아보려면 SSH 세션을 여세요.",
+ "Open in window": "창으로 열기",
  "Open new tab": "새 탭 열기",
  "Open ports:": "열린 포트:",
  "Open session": "세션 열기",

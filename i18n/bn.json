@@ -357,6 +357,7 @@
  "Open %1 selected session(s)": "নির্বাচিত %1টি সেশন খুলুন",
  "Open SFTP session": "SFTP সেশন খুলুন",
  "Open an SSH session to browse remote files here.": "এখানে রিমোট ফাইল ব্রাউজ করতে একটি SSH সেশন খুলুন।",
+ "Open in window": "উইন্ডোতে খুলুন",
  "Open new tab": "নতুন ট্যাব খুলুন",
  "Open ports:": "খোলা পোর্ট:",
  "Open session": "সেশন খুলুন",

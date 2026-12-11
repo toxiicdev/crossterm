@@ -357,6 +357,7 @@
  "Open %1 selected session(s)": "ఎంచుకున్న %1 సెషన్‌లను తెరువు",
  "Open SFTP session": "SFTP సెషన్ తెరువు",
  "Open an SSH session to browse remote files here.": "ఇక్కడ రిమోట్ ఫైల్‌లను బ్రౌజ్ చేయడానికి SSH సెషన్‌ను తెరవండి.",
+ "Open in window": "విండోలో తెరువు",
  "Open new tab": "కొత్త ట్యాబ్ తెరువు",
  "Open ports:": "తెరిచి ఉన్న పోర్ట్‌లు:",
  "Open session": "సెషన్ తెరువు",

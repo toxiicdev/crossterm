@@ -365,6 +365,21 @@ private:
     }
 };
 
+// Window of a tab opened with "Open in window": closing it hands the view back to the main window.
+class DetachedWindow : public QWidget
+{
+public:
+    std::function<void()> onClose;
+
+protected:
+    void closeEvent(QCloseEvent *event) override
+    {
+        if (onClose)
+            std::exchange(onClose, nullptr)();
+        QWidget::closeEvent(event);
+    }
+};
+
 struct Page
 {
     QWidget *widget = nullptr;
@@ -380,6 +395,7 @@ struct Page
     bool closeConfirmed = false;                     // the user accepted closing with transfers or edits pending
     bool restarting = false, closeRequested = false; // closing during a restart (mosh bootstrap) is deferred
     QIcon icon;                                      // tab icon of the running session
+    DetachedWindow *detached = nullptr;              // "Open in window": the window showing the view, tab kept
     enum
     {
         Running,
@@ -418,6 +434,9 @@ class Window : public QMainWindow
     bool multilineAccepted = false; // "Paste several lines without asking until CrossTerm closes"
     int loginSettleMs = 5000;   // after a new password is typed, the time the server has to refuse it
     int splitMode = 1, counter = 0;
+    QList<Page *> shown;          // pages of the split as last laid out (may hold closed ones: compared only)
+    QList<QWidget *> shownViews;  // their views, in pane order: the same ones again need no rebuild
+    Page *lastShown = nullptr;    // current tab before one in a window of its own was clicked (compared only)
     QString lastFilter;
     ServersDialog *serversDialog = nullptr;
     FtpServer ftpServer; // stays alive: servers keep running after the dialog closes
@@ -466,7 +485,7 @@ private:
     // commands and macros go there, never to a pane the user is not typing in.
     Terminal *activeTerminal() const
     {
-        if (active && active->isVisible())
+        if (active && active->isVisible() && active->window() == this) // not one in a window of its own
         {
             for (int i = 0; i < bar->count(); ++i)
             {
@@ -889,6 +908,13 @@ private:
             // Detach from the splitters before removeTab: currentChanged rebuilds the Split and would delete the widget.
             p->widget->hide();
             p->widget->setParent(area);
+            // Its window goes too. Later: this may run inside a key event of the view it held (Return in an ended tab).
+            if (auto *window = std::exchange(p->detached, nullptr))
+            {
+                window->onClose = nullptr;
+                window->hide();
+                window->deleteLater();
+            }
             bar->removeTab(i);
             releaseAskpass(p->command.environment); // its password prompts and vault access end with the tab
             if (p->terminal)
@@ -914,8 +940,55 @@ private:
         }
     }
 
-    // Split: 1 terminal, 2 side by side, 2 stacked, 4 in a grid (current tab and the following ones).
+    // The pages a split shows, in tab order: the current tab and the following ones (the preceding ones when it is
+    // among the last). A tab already shown keeps the same panes: clicking it does not move them around.
+    QList<Page *> splitPages(Page *now) const
+    {
+        const int wanted = splitMode == 4 ? 4 : splitMode == 1 ? 1 : 2;
+        if (now == home || wanted == 1)
+            return {now};
+        QList<Page *> open; // Home and tabs in a window of their own are never in a split
+        for (int i = 0; i < bar->count(); ++i)
+            if (page(i) != home && !page(i)->detached)
+                open << page(i);
+        const auto count = std::min<qsizetype>(wanted, open.size());
+        const bool same = shown.size() == count && shown.contains(now) &&
+                          std::all_of(shown.begin(), shown.end(), [&](Page *q) { return open.contains(q); });
+        if (same)
+        {
+            QList<Page *> kept;
+            for (auto *q : open)
+                if (shown.contains(q))
+                    kept << q;
+            return kept;
+        }
+        const auto start = std::clamp<qsizetype>(open.indexOf(now), 0, open.size() - count);
+        return open.mid(start, count);
+    }
+
+    // Split: 1 terminal, 2 side by side, 2 stacked, 4 in a grid (splitPages).
     void layoutPages()
+    {
+        auto *now = current();
+        if (now && now->detached)
+            return; // its window is brought forward instead (currentChanged)
+        if (now)
+            lastShown = now;
+        const auto visible = now ? splitPages(now) : QList<Page *>{};
+        QList<QWidget *> views;
+        for (auto *v : visible)
+            views << v->widget;
+        // Same panes as before (a pane clicked, monitoring toggled): rebuilding would only flicker and lose a drag.
+        const bool rebuild = !splitRoot || views != shownViews || splitRoot->property("mode").toInt() != splitMode;
+        shown = visible;
+        shownViews = views;
+        if (rebuild)
+            buildSplit(visible, now);
+        if (now)
+            showCurrentStatus(now);
+    }
+
+    void buildSplit(const QList<Page *> &visible, Page *now)
     {
         // The pane the user is typing in: a rebuild (monitoring toggled, another pane restarted) must not move the
         // focus to another server.
@@ -927,33 +1000,37 @@ private:
         {
             oldOrientation = splitRoot->orientation();
             oldSizes << splitRoot->sizes();
-            for (auto *row : splitRoot->findChildren<QSplitter *>(Qt::FindDirectChildrenOnly))
-                oldSizes << row->sizes();
+            for (int r = 0; r < splitRoot->count(); ++r)
+                if (auto *row = qobject_cast<QSplitter *>(splitRoot->widget(r)))
+                    oldSizes << row->sizes();
         }
-        // Pages are reparented to area before deleting the previous layout's splitters.
+        // Pages are reparented to area before deleting the previous layout's splitters. The splitter is hidden first:
+        // hiding its panes one by one would give the remaining ones the whole width for a moment.
+        if (splitRoot)
+            splitRoot->hide();
         for (int i = 0; i < bar->count(); ++i)
         {
             auto *w = page(i)->widget;
+            if (page(i)->detached)
+                continue;
             w->hide();
             if (w->parentWidget() != area)
                 w->setParent(area);
         }
         delete splitRoot;
         splitRoot = nullptr;
-        auto *now = current();
-        if (!now)
+        if (visible.isEmpty())
             return;
-        QList<Page *> visible{now};
-        const int wanted = splitMode == 4 ? 4 : splitMode == 1 ? 1 : 2;
-        for (int k = 1; now != home && k < bar->count() && visible.size() < wanted; ++k)
-        {
-            auto *next = page((bar->currentIndex() + k) % bar->count());
-            if (next != home)
-                visible << next;
-        }
         splitRoot = new QSplitter(splitMode == 2 ? Qt::Horizontal : Qt::Vertical, area);
+        splitRoot->setProperty("mode", splitMode);
+        // Equal panes, unless the user has dragged this arrangement already: a QSplitter would keep the full width
+        // of the tab shown alone and squeeze the other one into a sliver.
+        auto even = [](QSplitter *s) { s->setSizes(QList<int>(s->count(), 1000)); };
         splitRoot->setHandleWidth(4);
         splitRoot->setChildrenCollapsible(false);
+        // Its final size before any pane is laid out: a pane sized first for a splitter that is not placed yet (or
+        // keeping the full width it had alone) would reflow its text and resize the session twice, garbling it.
+        splitRoot->setGeometry(area->contentsRect());
         if (splitMode == 4 && visible.size() > 2)
         {
             auto *top = new QSplitter(Qt::Horizontal, splitRoot), *bottom = new QSplitter(Qt::Horizontal, splitRoot);
@@ -969,9 +1046,16 @@ private:
         }
         for (auto *v : visible)
             v->widget->show();
-        auto rows = splitRoot->findChildren<QSplitter *>(Qt::FindDirectChildrenOnly);
-        if (!oldSizes.isEmpty() && oldOrientation == splitRoot->orientation() && oldSizes[0].size() == splitRoot->count() &&
-            oldSizes.size() == rows.size() + 1)
+        QList<QSplitter *> rows; // the two rows of a grid, top first
+        for (int r = 0; r < splitRoot->count(); ++r)
+            if (auto *row = qobject_cast<QSplitter *>(splitRoot->widget(r)))
+                rows << row;
+        const bool sameShape = !oldSizes.isEmpty() && oldOrientation == splitRoot->orientation() &&
+                               oldSizes[0].size() == splitRoot->count() && oldSizes.size() == rows.size() + 1;
+        even(splitRoot); // the rows get their height before their panes get a width
+        for (auto *row : rows)
+            even(row);
+        if (sameShape)
         {
             splitRoot->setSizes(oldSizes[0]);
             for (int r = 0; r < rows.size(); ++r)
@@ -979,6 +1063,15 @@ private:
                     rows[r]->setSizes(oldSizes[r + 1]);
         }
         grid->addWidget(splitRoot);
+        splitRoot->show(); // now, laid out: not later from the layout's queued call
+        if (focused && focused->isVisible() && activeTerminal() == focused)
+            focused->setFocus();
+        else if (now->terminal)
+            now->terminal->setFocus();
+    }
+
+    void showCurrentStatus(Page *now)
+    {
         monitorBar->setVisible(now->monitor);
         if (now->monitor && !now->monitorError.isEmpty())
             monitorBar->showError(now->monitorError);
@@ -988,10 +1081,6 @@ private:
             monitorBar->showError(L("Loading…")); // until the first data arrives
         updateFileBrowser();
         updateTitle();
-        if (focused && focused->isVisible() && activeTerminal() == focused)
-            focused->setFocus();
-        else if (now->terminal)
-            now->terminal->setFocus();
     }
 
     // File browser section (globe in the sidebar strip): shown only for a tab whose SFTP folder is already listed.
@@ -2714,6 +2803,8 @@ private:
             menu.addAction(L("Send Ctrl+Alt+Del"), [view] { view->sendCtrlAltDel(); });
             menu.addSeparator();
         }
+        if (!p->detached)
+            menu.addAction(L("Open in window"), [&] { detach(p); });
         menu.addAction(L("Duplicate tab"),
                        [&]
                        {
@@ -2758,6 +2849,51 @@ private:
         openTabMenu = &menu;
         menu.exec(bar->mapToGlobal(at));
         openTabMenu = nullptr;
+    }
+
+    // "Open in window": the tab's view moves to a window of its own. The tab stays in the bar (clicking it brings the
+    // window forward; closing it closes the session); closing the window puts the view back in a tab.
+    void detach(Page *p)
+    {
+        auto *window = new DetachedWindow; // no parent: an owned window would always stay above the main one
+        window->setAttribute(Qt::WA_DeleteOnClose);
+        window->setWindowIcon(p->icon);
+        for (int i = 0; i < bar->count(); ++i)
+            if (page(i) == p)
+                window->setWindowTitle(bar->tabText(i).section(". ", 1) + " - CrossTerm");
+        const auto size = p->widget->isVisible() ? p->widget->size() : area->size();
+        auto *layout = new QVBoxLayout(window);
+        layout->setContentsMargins(0, 0, 0, 0);
+        p->widget->setParent(window);
+        layout->addWidget(p->widget);
+        p->widget->show();
+        p->detached = window;
+        window->onClose = [this, p]
+        {
+            p->detached = nullptr;
+            p->widget->hide();
+            p->widget->setParent(area);
+            for (int i = 0; i < bar->count(); ++i)
+                if (page(i) == p)
+                    bar->setCurrentIndex(i);
+            layoutPages();
+            activateWindow();
+        };
+        window->resize(size);
+        window->show();
+        if (current() == p) // the main window shows another tab
+        {
+            int other = 0;
+            for (int i = 0; i < bar->count(); ++i)
+                if (page(i) == lastShown && !page(i)->detached)
+                    other = i;
+            if (page(other) == p || page(other)->detached)
+                other = 0;
+            bar->setCurrentIndex(other);
+        }
+        layoutPages();
+        if (p->terminal)
+            p->terminal->setFocus();
     }
 
     void treeMenu(const QPoint &at)
@@ -3813,6 +3949,8 @@ private:
         if (text.isEmpty())
             return;
         bar->setTabText(index, bar->tabText(index).section(". ", 0, 0) + ". " + text);
+        if (p->detached)
+            p->detached->setWindowTitle(text + " - CrossTerm");
         showState(p); // tooltip
         layoutPages();
     }
@@ -4204,6 +4342,8 @@ public:
     // nothing of this window may run then (tunnel handlers use the member tables).
     ~Window() override
     {
+        for (int i = 0; i < bar->count(); ++i)
+            delete page(i)->detached; // windows of their own have no parent: not deleted with this one
         for (auto *child : findChildren<QProcess *>(Qt::FindDirectChildrenOnly))
         {
             child->disconnect(this);
@@ -4254,6 +4394,10 @@ protected:
                 return;
             }
         }
+        // Views in windows of their own go back to their tabs, which close with this window.
+        for (int i = 0; i < bar->count(); ++i)
+            if (auto *window = page(i)->detached)
+                window->close();
         for (const auto &id : running.keys())
             stopTunnel(id);
         if (serversDialog)
@@ -4416,6 +4560,11 @@ protected:
         {
             active = source;
             updateFileBrowser();
+            // A pane clicked in a split becomes the current tab: the tab bar, title and monitoring bar follow it.
+            // The panes stay as they are (splitPages keeps a tab already shown).
+            for (int i = 0; i < bar->count(); ++i)
+                if (page(i)->terminal == source && !page(i)->detached && i != bar->currentIndex() && source->isVisible())
+                    bar->setCurrentIndex(i);
         }
         // Keys that go to the session. Not those typed in an ended tab (Return closes it, R restarts it), at an
         // inline password prompt or while ssh is still logging in (they may end up in that prompt): they must never
@@ -4944,10 +5093,32 @@ public:
         bar->setCurrentIndex(1);
         check(focusWidget() == p->terminal && panel->connected() && sftpStack->currentWidget() == panel,
               "switching back restores focus and SFTP panel");
+        // Columns of a terminal: its first row ends where cellChar returns 0.
+        auto columns = [](Terminal *t)
+        {
+            int c = 0;
+            while (t->cellChar(0, c))
+                ++c;
+            return c;
+        };
+        const int alone = columns(p->terminal);
         splitMode = 2;
         layoutPages();
         wait(600, [] { return false; });
         check(p->terminal->isVisible() && local2->terminal->isVisible(), "split vertical shows two terminals");
+        {
+            const int fit = (p->terminal->width() - 8) / QFontMetrics(p->terminal->font()).horizontalAdvance('M');
+            check(columns(p->terminal) < alone && columns(p->terminal) == fit,
+                  QString("split pane lays the text out at its width (%1 -> %2 columns, fits %3)")
+                      .arg(alone).arg(columns(p->terminal)).arg(fit));
+            // Panes in tab order; the second pane's tab made current keeps them where they are.
+            const auto order = [this] { return QList<QWidget *>{splitRoot->widget(0), splitRoot->widget(1)}; };
+            check(order() == QList<QWidget *>{p->widget, local2->widget}, "split shows the current tab and the next");
+            bar->setCurrentIndex(2);
+            check(order() == QList<QWidget *>{p->widget, local2->widget} && focusWidget() == local2->terminal,
+                  "clicking a tab already in the split keeps the panes");
+            bar->setCurrentIndex(1);
+        }
         {
             auto *split = area->findChild<QSplitter *>();
             check(split && split->count() == 2 && split->orientation() == Qt::Horizontal && split->handleWidth() > 0,
@@ -4959,6 +5130,26 @@ public:
         splitMode = 1;
         layoutPages();
         check(!local2->terminal->isVisible(), "single terminal mode restored");
+        {
+            // "Open in window": the view gets a window of its own, the tab stays; closing the window brings it back.
+            detach(local2);
+            wait(300, [] { return false; });
+            check(local2->detached && local2->widget->window() == local2->detached && local2->terminal->isVisible() &&
+                      bar->count() == 3 && current() == p,
+                  "Open in window moves the tab's view to a window of its own");
+            bar->setCurrentIndex(2);
+            check(current() == p && p->terminal->isVisible(), "the tab of a view in its own window keeps the main view");
+            splitMode = 2;
+            layoutPages();
+            check(splitRoot->count() == 1, "a view in its own window is not part of the split");
+            splitMode = 1;
+            local2->detached->close();
+            wait(300, [] { return false; });
+            check(!local2->detached && local2->widget->window() == this && current() == local2 &&
+                      local2->terminal->isVisible(),
+                  "closing the window puts the view back in its tab");
+            bar->setCurrentIndex(1);
+        }
         bar->moveTab(2, 0);
         check(page(0) == home, "home tab stays first");
         QTimer::singleShot(700, this,
@@ -6754,7 +6945,28 @@ public:
         };
         showSide(0);
 
-        connect(bar, &QTabBar::currentChanged, this, [this] { layoutPages(); });
+        connect(bar, &QTabBar::currentChanged, this,
+                [this]
+                {
+                    auto *now = current();
+                    if (now && now->detached)
+                    {
+                        // The tab of a view in its own window: that window comes forward, the main window keeps
+                        // showing what it showed.
+                        now->detached->showNormal();
+                        now->detached->raise();
+                        now->detached->activateWindow();
+                        int back = 0;
+                        for (int i = 0; i < bar->count(); ++i)
+                            if (page(i) == lastShown && !page(i)->detached)
+                                back = i;
+                        bar->setCurrentIndex(back);
+                        return;
+                    }
+                    layoutPages();
+                    if (now && now->terminal && now->terminal->isVisible())
+                        now->terminal->setFocus(); // a tab clicked in a split: its pane takes the keyboard
+                });
         connect(bar, &QTabBar::tabCloseRequested, this, [this](int index) { closePage(page(index)); });
         connect(bar, &QTabBar::tabMoved, this,
                 [this](int from, int to)

@@ -357,6 +357,7 @@
  "Open %1 selected session(s)": "Ouvrir %1 session(s) sélectionnée(s)",
  "Open SFTP session": "Ouvrir une session SFTP",
  "Open an SSH session to browse remote files here.": "Ouvrez une session SSH pour parcourir ici les fichiers distants.",
+ "Open in window": "Ouvrir dans une fenêtre",
  "Open new tab": "Ouvrir un nouvel onglet",
  "Open ports:": "Ports ouverts :",
  "Open session": "Ouvrir la session",

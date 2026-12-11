@@ -357,6 +357,7 @@
   "Open %1 selected session(s)": "Buksan ang %1 napiling session",
   "Open SFTP session": "Buksan ang SFTP session",
   "Open an SSH session to browse remote files here.": "Magbukas ng SSH session para mag-browse ng mga remote file dito.",
+  "Open in window": "Buksan sa window",
   "Open new tab": "Magbukas ng bagong tab",
   "Open ports:": "Mga bukas na port:",
   "Open session": "Buksan ang session",

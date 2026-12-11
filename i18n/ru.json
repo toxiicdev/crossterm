@@ -357,6 +357,7 @@
  "Open %1 selected session(s)": "Открыть выбранные сеансы (%1)",
  "Open SFTP session": "Открыть сеанс SFTP",
  "Open an SSH session to browse remote files here.": "Откройте сеанс SSH, чтобы просматривать здесь удалённые файлы.",
+ "Open in window": "Открыть в окне",
  "Open new tab": "Открыть новую вкладку",
  "Open ports:": "Открытые порты:",
  "Open session": "Открыть сеанс",

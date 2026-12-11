@@ -357,6 +357,7 @@
  "Open %1 selected session(s)": "Seçili %1 oturumu aç",
  "Open SFTP session": "SFTP oturumu aç",
  "Open an SSH session to browse remote files here.": "Uzak dosyalara buradan göz atmak için bir SSH oturumu açın.",
+ "Open in window": "Pencerede aç",
  "Open new tab": "Yeni sekme aç",
  "Open ports:": "Açık portlar:",
  "Open session": "Oturumu aç",

@@ -931,10 +931,12 @@ Terminal::Terminal(const Command &command, QWidget *parent) : QWidget(parent), s
     {
 #ifdef Q_OS_WIN
         HANDLE childInput = nullptr, childOutput = nullptr;
-        // ConPTY starts at our cursor (asked with DSR) instead of clearing the screen: the banner stays visible.
-        const DWORD inheritCursor = 1; // PSEUDOCONSOLE_INHERIT_CURSOR
+        // PSEUDOCONSOLE_INHERIT_CURSOR: ConPTY starts at our cursor (asked with DSR) instead of clearing the screen, so
+        // the banner stays visible. PSEUDOCONSOLE_RESIZE_QUIRK: on a resize ConPTY does not repaint its own copy of the
+        // screen over ours, which libvterm has just reflowed (it lacks the banner: lines ended up mixed, as in a split).
+        const DWORD flags = 0x1 | 0x2;
         if (CreatePipe(&childInput, &s.input, nullptr, 0) && CreatePipe(&s.output, &childOutput, nullptr, 0) &&
-            SUCCEEDED(CreatePseudoConsole({80, 24}, childInput, childOutput, inheritCursor, &s.console)))
+            SUCCEEDED(CreatePseudoConsole({80, 24}, childInput, childOutput, flags, &s.console)))
         {
             SIZE_T size = 0;
             InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
@@ -1343,8 +1345,14 @@ void Terminal::showEvent(QShowEvent *event)
 
 void Terminal::resizeEvent(QResizeEvent *)
 {
-    if (state->sizeWhenShown && !isVisible())
-        return; // a placeholder size of a tab not shown yet (showEvent applies the real one)
+    // Hidden (a background tab, a pane being moved to another split): the size waits until it is shown. Sizes it
+    // passes through meanwhile would reflow the text and resize the session for nothing, and the remote redraws for
+    // them can arrive after the real size and garble the screen.
+    if (!isVisible())
+    {
+        state->sizeWhenShown = true;
+        return;
+    }
     const QFontMetrics fm(font());
     setGrid(std::clamp((height() - 8) / std::max(1, fm.height()), 2, 250),
             std::clamp((width() - 8) / std::max(1, fm.horizontalAdvance('M')), 2, 500));
